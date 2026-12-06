@@ -2,7 +2,8 @@
 //!
 //! - Started on demand by the app; stops after a minute with nothing to do.
 //! - Accepts requests only from the programs listed at install time, over a local pipe.
-//! - Only swaps USB devices that use the standard MTP driver (or already use WinUSB).
+//! - Only swaps USB devices that use the standard MTP driver, Android phones in accessory mode
+//!   that have no driver yet, or devices that already use WinUSB.
 //! - A swap lasts as long as the app's pipe connection; when it closes, the device is restored.
 
 use crate::Error;
@@ -430,20 +431,23 @@ fn handle_client(st: &State, h: HANDLE) {
         );
         return;
     }
-    // Only Android-style MTP devices (or devices already on WinUSB).
+    // Only Android-style MTP devices, phones in accessory mode that have no driver yet,
+    // or devices already on WinUSB.
     if !instance_id.to_ascii_uppercase().starts_with("USB\\") || !device::is_present(&instance_id) {
         write_msg(h, &Response::error("not a connected USB device"));
         return;
     }
     let svc = device::service(&instance_id).unwrap_or_default();
-    if !ALLOWED_SERVICES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(&svc))
+    let driverless_accessory = svc.is_empty() && crate::inf::is_android_accessory(&instance_id);
+    if !driverless_accessory
+        && !ALLOWED_SERVICES
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(&svc))
     {
         write_msg(
             h,
             &Response::error(format!(
-                "only MTP devices can be switched (this one uses {svc:?})"
+                "only MTP devices and phones in accessory mode can be switched (this one uses {svc:?})"
             )),
         );
         return;
