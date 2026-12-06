@@ -2,13 +2,17 @@
 
 use crate::Error;
 use crate::protocol::{self, Request, Response};
-use crate::win::pipe::{read_msg, write_msg};
+use crate::win::pipe::{read_msg_deadline, write_msg};
+use crate::win::security;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows::Win32::System::Services::*;
 use windows::core::{HSTRING, PCWSTR};
+
+/// How long to wait for the service's answers.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A device on WinUSB for as long as this value lives (or until [`RemoteSwap::restore`]).
 pub struct RemoteSwap {
@@ -30,7 +34,7 @@ impl RemoteSwap {
         if !write_msg(self.pipe, &Request::Restore) {
             return Err(Error::Service("the service went away".into()));
         }
-        match read_msg::<Response>(self.pipe, &mut self.buf) {
+        match read_msg_deadline::<Response>(self.pipe, &mut self.buf, ANSWER_TIMEOUT) {
             Some(r) if r.ok => Ok(()),
             Some(r) => Err(Error::Service(r.error.unwrap_or_default())),
             None => Err(Error::Service("no answer from the service".into())),
@@ -107,7 +111,7 @@ fn ensure_started(app: &str) -> Result<u32, Error> {
 
 /// Asks the app's service to put WinUSB on `instance_id`.
 pub fn swap_via_service(app: &str, instance_id: &str) -> Result<RemoteSwap, Error> {
-    let service_pid = ensure_started(app)?;
+    ensure_started(app)?;
     let name = HSTRING::from(protocol::pipe_name(app));
     let t = Instant::now();
     let pipe = loop {
@@ -134,11 +138,23 @@ pub fn swap_via_service(app: &str, instance_id: &str) -> Result<RemoteSwap, Erro
             Err(e) => return Err(e.into()),
         }
     };
-    // Make sure we talk to the service, not to a program that took the pipe name.
+    // Make sure we talk to the service, not to a program that took the pipe
+    // name: the server PID must be the service's current PID (asked again,
+    // in case the service restarted), and that process must be the service
+    // program the SCM has registered.
     let mut server_pid = 0u32;
-    if unsafe { GetNamedPipeServerProcessId(pipe, &mut server_pid) }.is_err()
-        || server_pid != service_pid
-    {
+    let verified = unsafe { GetNamedPipeServerProcessId(pipe, &mut server_pid) }.is_ok()
+        && ensure_started(app).is_ok_and(|pid| pid == server_pid)
+        && security::ProcessHandle::open(server_pid).is_some_and(|process| {
+            let mut pid_again = 0u32;
+            unsafe { GetNamedPipeServerProcessId(pipe, &mut pid_again) }.is_ok()
+                && pid_again == server_pid
+                && match (process.image_path(), service_exe(app)) {
+                    (Some(image), Some(exe)) => security::same_path(&image, &exe),
+                    _ => false,
+                }
+        });
+    if !verified {
         unsafe {
             let _ = CloseHandle(pipe);
         }
@@ -160,13 +176,51 @@ pub fn swap_via_service(app: &str, instance_id: &str) -> Result<RemoteSwap, Erro
     ) {
         return Err(Error::Service("could not send the request".into()));
     }
-    match read_msg::<Response>(pipe, &mut s.buf) {
-        Some(r) if r.ok => {
-            s.path = r.path.unwrap_or_default();
-            Ok(s)
-        }
+    match read_msg_deadline::<Response>(pipe, &mut s.buf, ANSWER_TIMEOUT) {
+        Some(r) if r.ok => match r.path.filter(|p| !p.is_empty()) {
+            Some(path) => {
+                s.path = path;
+                Ok(s)
+            }
+            None => Err(Error::Service(
+                "the service answered without a device path".into(),
+            )),
+        },
         Some(r) if r.busy => Err(Error::Busy),
         Some(r) => Err(Error::Service(r.error.unwrap_or_default())),
         None => Err(Error::Service("no answer from the service".into())),
+    }
+}
+
+/// The service program registered with the SCM (the quoted path at the
+/// start of its binary path).
+fn service_exe(app: &str) -> Option<std::path::PathBuf> {
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?;
+        let svc = OpenServiceW(
+            scm,
+            &HSTRING::from(protocol::service_name(app)),
+            SERVICE_QUERY_CONFIG,
+        );
+        let _ = CloseServiceHandle(scm);
+        let svc = svc.ok()?;
+        let result = (|| {
+            let mut needed = 0u32;
+            let _ = QueryServiceConfigW(svc, None, 0, &mut needed);
+            if needed == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; needed as usize];
+            QueryServiceConfigW(svc, Some(buf.as_mut_ptr().cast()), needed, &mut needed).ok()?;
+            let config = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
+            let bin = config.lpBinaryPathName.to_string().ok()?;
+            let exe = bin
+                .strip_prefix('"')
+                .and_then(|b| b.split('"').next())
+                .unwrap_or(&bin);
+            Some(std::path::PathBuf::from(exe))
+        })();
+        let _ = CloseServiceHandle(svc);
+        result
     }
 }

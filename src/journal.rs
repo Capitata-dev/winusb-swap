@@ -46,19 +46,39 @@ impl Journal {
     }
 
     /// Writes the journal (to a temporary file first, then renames it).
+    ///
+    /// The temporary file is flushed to disk before the rename and the folder
+    /// after it, so a power cut cannot lose a journal that a swap already
+    /// acted on (a staged package or a trusted certificate).
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, path)
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&json)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
+        if let Some(dir) = path.parent() {
+            sync_dir(dir);
+        }
+        Ok(())
     }
 
     pub fn load(path: &Path) -> io::Result<Journal> {
         let bytes = std::fs::read(path)?;
         serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    /// True if this journal was written by a newer version of the crate.
+    /// Such a journal is left alone: only the newer version knows how to
+    /// undo what it recorded.
+    pub fn is_future_version(&self) -> bool {
+        self.version > VERSION
     }
 
     /// Checks that undoing this journal can only touch what a swap creates: a USB device instance,
@@ -85,6 +105,35 @@ pub fn valid_oem_name(name: &str) -> bool {
         .and_then(|r| r.strip_suffix(".inf"))
         .is_some_and(|d| !d.is_empty() && d.len() <= 6 && d.bytes().all(|b| b.is_ascii_digit()))
 }
+
+/// Flushes a folder's directory entry to disk (best effort; the file itself
+/// was already synced before the rename).
+#[cfg(windows)]
+fn sync_dir(dir: &Path) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE, FILE_SHARE_MODE,
+        FlushFileBuffers, OPEN_EXISTING,
+    };
+    use windows::core::HSTRING;
+    unsafe {
+        if let Ok(h) = CreateFileW(
+            &HSTRING::from(dir.as_os_str()),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_MODE(0),
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        ) {
+            let _ = FlushFileBuffers(h);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_dir(_dir: &Path) {}
 
 /// `%ProgramData%\winusb-swap`.
 pub fn base_dir() -> PathBuf {

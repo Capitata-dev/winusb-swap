@@ -47,6 +47,9 @@ impl TempKey {
                 PROV_RSA_AES,
                 CRYPT_DELETEKEYSET | CRYPT_SILENT,
             );
+            if old != 0 {
+                let _ = CryptReleaseContext(old, 0);
+            }
             CryptAcquireContextW(
                 &mut prov,
                 PCWSTR(container.as_ptr()),
@@ -150,14 +153,25 @@ impl Drop for TempKey {
     fn drop(&mut self) {
         unsafe {
             let _ = CryptReleaseContext(self.prov, 0);
-            let mut gone = 0usize;
-            let _ = CryptAcquireContextW(
-                &mut gone,
-                PCWSTR(self.container.as_ptr()),
-                w!("Microsoft Enhanced RSA and AES Cryptographic Provider"),
-                PROV_RSA_AES,
-                CRYPT_DELETEKEYSET | CRYPT_SILENT,
-            );
+            // The key must not outlive the certificate's trust window: check
+            // that the deletion worked, and say so if it did not.
+            for _ in 0..2 {
+                let mut gone = 0usize;
+                let r = CryptAcquireContextW(
+                    &mut gone,
+                    PCWSTR(self.container.as_ptr()),
+                    w!("Microsoft Enhanced RSA and AES Cryptographic Provider"),
+                    PROV_RSA_AES,
+                    CRYPT_DELETEKEYSET | CRYPT_SILENT,
+                );
+                if gone != 0 {
+                    let _ = CryptReleaseContext(gone, 0);
+                }
+                if r.is_ok() {
+                    return;
+                }
+            }
+            eprintln!("winusb-swap: could not delete the temporary signing key");
         }
     }
 }
@@ -177,10 +191,8 @@ impl Cert {
                 &mut len,
             )?;
         }
-        Ok(buf[..len as usize]
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect())
+        let len = (len as usize).min(buf.len());
+        Ok(buf[..len].iter().map(|b| format!("{b:02X}")).collect())
     }
 
     /// Adds the certificate to LocalMachine `ROOT` and `TrustedPublisher`.
@@ -269,13 +281,17 @@ pub fn untrust(thumbprint: &str) -> windows::core::Result<u32> {
     Ok(removed)
 }
 
+static CDF_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe extern "system" fn cdf_error(area: u32, code: u32, line: PCWSTR) {
+    CDF_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
     let l = unsafe { line.to_string() }.unwrap_or_default();
     eprintln!("winusb-swap: catalog definition error area={area:#x} code={code:#x} line={l}");
 }
 
 /// Builds the catalog described by a CDF file (what makecat does).
 pub fn make_catalog(cdf: &Path) -> windows::core::Result<()> {
+    CDF_FAILED.store(false, std::sync::atomic::Ordering::SeqCst);
     let p = HSTRING::from(cdf.as_os_str());
     unsafe {
         let h = CryptCATCDFOpen(&p, Some(cdf_error));
@@ -297,7 +313,20 @@ pub fn make_catalog(cdf: &Path) -> windows::core::Result<()> {
                 break;
             }
         }
-        CryptCATCDFClose(h).ok()
+        CryptCATCDFClose(h).ok()?;
+    }
+    if CDF_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::ERROR_INVALID_DATA.to_hresult(),
+        ));
+    }
+    // The catalog must exist and be non-empty before anything signs it.
+    let cat = cdf.with_extension("cat");
+    match std::fs::metadata(&cat) {
+        Ok(m) if m.len() > 0 => Ok(()),
+        _ => Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::ERROR_INVALID_DATA.to_hresult(),
+        )),
     }
 }
 
@@ -358,4 +387,233 @@ pub fn sign_file(file: &Path, cert: &Cert) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Thumbprint of a certificate context, for sweep bookkeeping.
+fn context_thumbprint(ctx: *mut CERT_CONTEXT) -> Option<String> {
+    let mut buf = [0u8; 20];
+    let mut len = buf.len() as u32;
+    unsafe {
+        CertGetCertificateContextProperty(
+            ctx,
+            CERT_HASH_PROP_ID,
+            Some(buf.as_mut_ptr().cast()),
+            &mut len,
+        )
+        .ok()?;
+    }
+    let len = (len as usize).min(buf.len());
+    Some(buf[..len].iter().map(|b| format!("{b:02X}")).collect())
+}
+
+fn context_subject(ctx: *mut CERT_CONTEXT) -> Option<String> {
+    let mut buf = vec![0u16; 512];
+    let n =
+        unsafe { CertGetNameStringW(ctx, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut buf)) };
+    if n <= 1 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..(n as usize - 1)]))
+}
+
+/// Removes leftover winusb-swap certificates from `ROOT` and
+/// `TrustedPublisher`, except those whose thumbprint is in `keep` (a swap
+/// may be staging with one right now). Returns how many were removed.
+pub fn sweep_certs(keep: &std::collections::HashSet<String>) -> u32 {
+    let mut removed = 0;
+    for store in ["ROOT", "TrustedPublisher"] {
+        let Ok(s) = open_machine_store(store) else {
+            continue;
+        };
+        // Collect first: deleting while enumerating is not allowed.
+        let mut doomed: Vec<*mut CERT_CONTEXT> = Vec::new();
+        let mut prev: *mut CERT_CONTEXT = std::ptr::null_mut();
+        loop {
+            let ctx = unsafe { CertEnumCertificatesInStore(s, (!prev.is_null()).then_some(prev)) };
+            if ctx.is_null() {
+                break;
+            }
+            prev = ctx;
+            let ours = context_subject(ctx).is_some_and(|sub| sub.starts_with("winusb-swap "));
+            let kept = context_thumbprint(ctx).is_some_and(|t| keep.contains(&t));
+            if ours && !kept {
+                doomed.push(unsafe { CertDuplicateCertificateContext(Some(ctx)) });
+            }
+        }
+        for ctx in doomed {
+            if !ctx.is_null() && unsafe { CertDeleteCertificateFromStore(ctx) }.is_ok() {
+                removed += 1;
+            }
+        }
+        unsafe {
+            let _ = CertCloseStore(Some(s), 0);
+        }
+    }
+    removed
+}
+
+/// Names of this provider's key containers that winusb-swap created.
+pub fn list_key_containers() -> Vec<String> {
+    const PP_ENUMCONTAINERS: u32 = 2;
+    const CRYPT_FIRST: u32 = 1;
+    const CRYPT_NEXT: u32 = 2;
+    let mut names = Vec::new();
+    unsafe {
+        let mut prov = 0usize;
+        if CryptAcquireContextW(
+            &mut prov,
+            PCWSTR::null(),
+            w!("Microsoft Enhanced RSA and AES Cryptographic Provider"),
+            PROV_RSA_AES,
+            CRYPT_SILENT,
+        )
+        .is_err()
+        {
+            return names;
+        }
+        let mut flags = CRYPT_FIRST;
+        loop {
+            let mut buf = [0u8; 512];
+            let mut len = buf.len() as u32;
+            if CryptGetProvParam(
+                prov,
+                PP_ENUMCONTAINERS,
+                Some(buf.as_mut_ptr()),
+                &mut len,
+                flags,
+            )
+            .is_err()
+            {
+                break;
+            }
+            flags = CRYPT_NEXT;
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let name = String::from_utf8_lossy(&buf[..end]).into_owned();
+            if name.starts_with("winusb-swap-") {
+                names.push(name);
+            }
+        }
+        let _ = CryptReleaseContext(prov, 0);
+    }
+    names
+}
+
+/// Deletes one key container by name.
+pub fn delete_key_container(name: &str) -> bool {
+    let container = wide(name);
+    unsafe {
+        let mut prov = 0usize;
+        let r = CryptAcquireContextW(
+            &mut prov,
+            PCWSTR(container.as_ptr()),
+            w!("Microsoft Enhanced RSA and AES Cryptographic Provider"),
+            PROV_RSA_AES,
+            CRYPT_DELETEKEYSET | CRYPT_SILENT,
+        );
+        if prov != 0 {
+            let _ = CryptReleaseContext(prov, 0);
+        }
+        r.is_ok()
+    }
+}
+
+/// True if `file` carries an embedded signature that Windows trusts
+/// (revocation is not checked: the check must also work offline).
+pub fn verify_signature(file: &Path) -> bool {
+    use windows::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO, WTD_CHOICE_FILE,
+        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WinVerifyTrust,
+    };
+    let name = HSTRING::from(file.as_os_str());
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: windows::Win32::Security::WinTrust::WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            windows::Win32::Foundation::HWND::default(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        )
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(
+            windows::Win32::Foundation::HWND::default(),
+            &mut action,
+            (&mut data as *mut WINTRUST_DATA).cast(),
+        );
+    }
+    status == 0
+}
+
+/// The signer certificate's subject (simple display form) of a signed file,
+/// or `None` if the file has no embedded signature.
+pub fn signer_subject(file: &Path) -> Option<String> {
+    let name = wide(&file.to_string_lossy());
+    unsafe {
+        let mut store = HCERTSTORE::default();
+        let mut msg: *mut core::ffi::c_void = std::ptr::null_mut();
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            name.as_ptr().cast(),
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_TYPE_FLAGS(2), // CERT_QUERY_FORMAT_FLAG_BINARY
+            0,
+            None,
+            None,
+            None,
+            Some(&mut store),
+            Some(&mut msg),
+            None,
+        )
+        .ok()?;
+        let subject = (|| {
+            let mut len = 0u32;
+            CryptMsgGetParam(msg, CMSG_SIGNER_CERT_INFO_PARAM, 0, None, &mut len).ok()?;
+            let mut buf = vec![0u8; len as usize];
+            CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_CERT_INFO_PARAM,
+                0,
+                Some(buf.as_mut_ptr().cast()),
+                &mut len,
+            )
+            .ok()?;
+            let info = buf.as_ptr() as *const CERT_INFO;
+            let ctx = CertFindCertificateInStore(
+                store,
+                X509_ASN_ENCODING,
+                0,
+                CERT_FIND_SUBJECT_CERT,
+                Some(info.cast()),
+                None,
+            );
+            if ctx.is_null() {
+                return None;
+            }
+            let s = context_subject(ctx);
+            let _ = CertFreeCertificateContext(Some(ctx));
+            s
+        })();
+        if !msg.is_null() {
+            let _ = CryptMsgClose(Some(msg));
+        }
+        let _ = CertCloseStore(Some(store), 0);
+        subject
+    }
 }

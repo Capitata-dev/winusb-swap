@@ -18,6 +18,8 @@ fn send_aoa_start(path: &str) -> Result<u16, Box<dyn std::error::Error>> {
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
+            // WinUSB requires an overlapped-capable handle; the transfers
+            // below pass no OVERLAPPED structure, so they run synchronously.
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
             None,
         )?;
