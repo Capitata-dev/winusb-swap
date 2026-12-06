@@ -47,11 +47,11 @@ anything changed.
 
 ## Status
 
-| | |
+| Check | Result |
 | --- | --- |
 | Tested on | Windows 11 (x64) with a Pixel 7a, December 2026. |
-| What was tried | MTP device → WinUSB → AOA switch, then the accessory device → WinUSB → data transfer, then everything restored, both as administrator and through the service. |
-| Not yet | Published to crates.io. Tried on ARM64, or on the interface of a composite device. |
+| Tried | MTP device → WinUSB → AOA switch, then the accessory device → WinUSB → data transfer, then everything restored, both as administrator and through the service. |
+| Not done yet | Publishing to crates.io. Trying ARM64, and the interface of a composite device. |
 
 ## How a swap works
 
@@ -156,7 +156,7 @@ starts.
 Installing a driver needs administrator rights, so the service is the part
 to get right.
 
-| | |
+| Measure | Detail |
 | --- | --- |
 | Started on demand | Start type is manual and it stops when idle. Interactive users may start it, nothing else. |
 | Local pipe only | `\\.\pipe\winusb-swap-<app>` accepts SYSTEM, Administrators and interactive users, rejects remote clients, and is created with `FILE_FLAG_FIRST_PIPE_INSTANCE` so another program cannot own the name first. If the name is taken, the service retries for 30 seconds. |
