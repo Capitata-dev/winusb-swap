@@ -25,7 +25,7 @@ Windows は Android スマホに標準の MTP ドライバーを割り当てる�
 
 `examples/aoa_start.rs` を管理者として実行した（Pixel 7a、充電のみ・ロック中）。
 
-- 1.4 秒で WinUSB になり、AOA の版 2 を読み、開始の要求でスマホは `PID_2D00` になった。
+- 1.4 秒で WinUSB になり、AOA のプロトコルバージョン 2 を読み、START 要求でスマホは `PID_2D00` になった。
 - 戻したあと、証明書（Root / TrustedPublisher）、driver store のパッケージ、記録（journal）はどれも残っていない。
 - 抜き差しすると、`PID_4EE1` は `wpdmtp.inf`（MTP）に戻った。
 - 証明書は、パッケージを driver store に入れる（`SetupCopyOEMInfW`）あいだだけ信頼すれば足りる。そのあとの `DiInstallDevice` は、証明書を消したあとでも通った。
