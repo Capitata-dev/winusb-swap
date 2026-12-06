@@ -8,6 +8,6 @@ The first use is asking an Android phone to start AOA (Android Open Accessory). 
 - Writes down what it changes before it changes it, so any later run can undo a half-finished swap.
 - Several apps can use it at the same time without fighting over a device.
 
-Status: works on Windows 11 with a Pixel 7a (see `examples/aoa_start.rs`). Not published yet. Design: [docs/design.md](docs/design.md) (Japanese).
+Status: works on Windows 11 with a Pixel 7a (see `examples/aoa_start.rs`). Design: [docs/design.md](docs/design.md) (Japanese).
 
 License: Apache-2.0
