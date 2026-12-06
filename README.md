@@ -46,7 +46,7 @@ Run this from your app's installer. Use your own app name (letters, digits, `-`,
 winusb-swap.exe install --app MyApp --allow "C:\Program Files\MyApp\MyApp.exe"
 ```
 
-This registers `winusb-swap-MyApp`, a service that starts on demand and stops after a minute with nothing to do. Install your app under `Program Files`, where ordinary users cannot replace the program.
+This registers `winusb-swap-MyApp`, a service that starts on demand and stops after a minute with nothing to do. Install your app under `Program Files`, where ordinary users cannot replace the program; install refuses programs that standard users could replace.
 
 The uninstaller removes it, and undoes any swap left behind:
 
@@ -104,7 +104,7 @@ Installing a driver needs administrator rights, so the service is the part to ge
 
 - **Started on demand, stops when idle.** Start type is manual; interactive users may start it, nothing else.
 - **Local pipe only.** `\\.\pipe\winusb-swap-<app>` accepts SYSTEM, Administrators and interactive users, rejects remote clients, and is created with `FILE_FLAG_FIRST_PIPE_INSTANCE` so another program cannot own the name first.
-- **Only registered programs.** The caller's executable must match a path in the service's `Parameters\AllowedClients` registry value, which only administrators can change.
+- **Only registered programs.** The caller's executable must match a path in the service's `Parameters\AllowedClients` registry value, which only administrators can change. Programs that were signed at install time must still carry that signer's trusted signature.
 - **Narrow requests.** Only "swap this connected device" and "restore". Only the device kinds listed above. Rate-limited per device.
 - **A swap lasts only while the app is connected.** If the app closes the pipe or crashes, the service restores the device.
 - **The client checks the server.** The pipe server's process must be the service's process, and the client connects with `SECURITY_IDENTIFICATION` so the service cannot impersonate it.
