@@ -38,11 +38,22 @@ const WRITE_RIGHTS: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
     | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
     | 0x0000_0010 // FILE_WRITE_EA
     | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+    | 0x0000_0040 // FILE_DELETE_CHILD
     | 0x0001_0000 // DELETE
     | 0x0004_0000 // WRITE_DAC
     | 0x0008_0000 // WRITE_OWNER
     | 0x4000_0000 // GENERIC_WRITE
     | 0x1000_0000; // GENERIC_ALL
+
+// Rights on a folder further up that let a principal move or replace what is below it.
+// Creating new files or folders there (as standard users may in C:\) does not.
+const REPLACE_RIGHTS: u32 = 0x0000_0040 // FILE_DELETE_CHILD
+    | 0x0001_0000 // DELETE
+    | 0x0004_0000 // WRITE_DAC
+    | 0x0008_0000 // WRITE_OWNER
+    | 0x1000_0000; // GENERIC_ALL
+
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 /// A security descriptor made from SDDL (freed on drop).
 pub struct Sd(PSECURITY_DESCRIPTOR);
@@ -96,7 +107,11 @@ fn sid_is_admin(sid: PSID) -> bool {
             return false;
         }
         let last = GetSidSubAuthority(sid, u32::from(*count) - 1);
-        !last.is_null() && *last == 500
+        if !last.is_null() && *last == 500 {
+            return true;
+        }
+        // TrustedInstaller owns Windows and Program Files; only administrators can act as it.
+        sid_string(sid).as_deref() == Some(TRUSTED_INSTALLER)
     }
 }
 
@@ -127,6 +142,10 @@ fn sid_string(sid: PSID) -> Option<String> {
 /// can write to `path`: the owner is one of those, or the DACL grants write
 /// rights to nobody else. A missing DACL (everyone full control) is false.
 pub fn writable_only_by_admins(path: &Path) -> bool {
+    writable_only_by_admins_with(path, WRITE_RIGHTS)
+}
+
+fn writable_only_by_admins_with(path: &Path, rights: u32) -> bool {
     let mut owner = PSID::default();
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -145,14 +164,14 @@ pub fn writable_only_by_admins(path: &Path) -> bool {
     if r.is_err() {
         return false;
     }
-    let ok = unsafe { dacl_writable_only_by_admins(owner, dacl) };
+    let ok = unsafe { dacl_writable_only_by_admins(owner, dacl, rights) };
     unsafe {
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
     ok
 }
 
-unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL) -> bool {
+unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL, rights: u32) -> bool {
     if dacl.is_null() {
         return false; // No DACL means everyone has full control.
     }
@@ -179,8 +198,12 @@ unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL) -> bool {
         if header.AceType != 0 {
             continue; // ACCESS_ALLOWED_ACE_TYPE
         }
+        // Inherit-only ACEs apply to children, not to this file or folder.
+        if header.AceFlags & 0x08 != 0 {
+            continue; // INHERIT_ONLY_ACE
+        }
         let allowed = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
-        if allowed.Mask & WRITE_RIGHTS == 0 {
+        if allowed.Mask & rights == 0 {
             continue;
         }
         let sid = PSID((&allowed.SidStart as *const u32).cast_mut().cast());
@@ -198,12 +221,14 @@ unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL) -> bool {
 /// True if `path` itself or any folder above it can be written by standard
 /// users, so the file could be replaced without administrator rights.
 pub fn replaceable_by_standard_users(path: &Path) -> bool {
-    let mut cur = Some(path);
-    while let Some(p) = cur {
-        if !writable_only_by_admins(p) {
+    // The file and its own folder: no writes at all (a planted DLL next to the
+    // program is loaded by it). Folders further up: nothing that moves or
+    // replaces what is below.
+    for (i, p) in path.ancestors().enumerate() {
+        let rights = if i < 2 { WRITE_RIGHTS } else { REPLACE_RIGHTS };
+        if !writable_only_by_admins_with(p, rights) {
             return true;
         }
-        cur = p.parent();
     }
     false
 }
