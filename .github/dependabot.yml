@@ -1,0 +1,21 @@
+# Updates for what winusb-swap is built with: the GitHub Actions the checks use
+# (pinned by commit) and the Rust crates. Security updates come as soon as they
+# are out; the rest once a week, grouped. Pull requests go to next.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: next
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: next
+    schedule:
+      interval: weekly
+    groups:
+      crates:
+        patterns: ["*"]
