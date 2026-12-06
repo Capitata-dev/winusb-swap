@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/winusb-swap-logotype-dark.svg">
+    <img src="docs/assets/winusb-swap-logotype.svg" alt="winusb-swap" width="380">
+  </picture>
+</p>
+
 # winusb-swap
 
 Put Windows' built-in **WinUSB** driver on **one** USB device instance for a moment, then give the device back to its usual driver.

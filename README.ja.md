@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/winusb-swap-logotype-dark.svg">
+    <img src="docs/assets/winusb-swap-logotype.svg" alt="winusb-swap" width="380">
+  </picture>
+</p>
+
 # winusb-swap
 
 Windows に最初から入っている **WinUSB** ドライバーを、**1 つの** USB 機器のインスタンスにだけ少しのあいだ割り当て、用が済んだら元のドライバーに戻す部品です。
