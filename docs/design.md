@@ -21,6 +21,15 @@ Windows は Android スマホに標準の MTP ドライバーを割り当てる�
   - パッケージを `pnputil /delete-driver /uninstall` で消すと、機器は Windows 標準のドライバーに戻る。
 - **機器のインスタンスを消す（`DiUninstallDevice`）と、次に現れたとき Windows が最適なドライバーを選び直す。** 機器がつながっていない（AOA に切り替わって消えた）インスタンスにも使える。
 
+## 実装（Rust）で確かめたこと（2026-12-06）
+
+`examples/aoa_start.rs` を管理者として実行した（Pixel 7a、充電のみ・ロック中）。
+
+- 1.4 秒で WinUSB になり、AOA の版 2 を読み、開始の要求でスマホは `PID_2D00` になった。
+- 戻したあと、証明書（Root / TrustedPublisher）、driver store のパッケージ、記録（journal）はどれも残っていない。
+- 抜き差しすると、`PID_4EE1` は `wpdmtp.inf`（MTP）に戻った。
+- 証明書は、パッケージを driver store に入れる（`SetupCopyOEMInfW`）あいだだけ信頼すれば足りる。そのあとの `DiInstallDevice` は、証明書を消したあとでも通った。
+
 ## 手順
 
 1. **鍵を取る**: 機器のシリアル番号（なければインスタンス ID）ごとに、PC 全体の名前付きミューテックス `Global\winusb-swap-<ハッシュ>` を取る。取れなければ「ほかのアプリが使用中」で止める。

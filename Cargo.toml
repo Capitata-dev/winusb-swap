@@ -1,0 +1,28 @@
+[package]
+name = "winusb-swap"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Put WinUSB on one USB device instance for a moment, then give the device back to its usual driver"
+repository = "https://github.com/Capitata-dev/winusb-swap"
+keywords = ["winusb", "usb", "driver", "windows", "aoa"]
+categories = ["hardware-support", "os::windows-apis"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Devices_Usb",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_System_IO",
+] }
