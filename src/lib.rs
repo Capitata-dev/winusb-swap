@@ -87,6 +87,16 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    /// Instance IDs of Android phones in accessory mode that are connected now, with or
+    /// without a driver. Libraries such as nusb list only devices that have a driver, so
+    /// use this to find one right after it switched. Needs no administrator rights.
+    pub fn android_accessories() -> Vec<String> {
+        device::present_usb_instances()
+            .into_iter()
+            .filter(|id| inf::is_android_accessory(id))
+            .collect()
+    }
+
     /// A device instance that is on WinUSB for now. Call [`Swap::restore`]; dropping it restores too.
     pub struct Swap {
         instance_id: String,

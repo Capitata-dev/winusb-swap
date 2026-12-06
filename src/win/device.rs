@@ -26,6 +26,32 @@ pub fn is_present(instance_id: &str) -> bool {
     locate(instance_id, false).is_some()
 }
 
+/// Instance IDs of the USB devices connected now, including ones without a driver.
+pub fn present_usb_instances() -> Vec<String> {
+    let filter = HSTRING::from("USB");
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    // The list can grow between the two calls; retry a few times.
+    for _ in 0..3 {
+        let mut len = 0u32;
+        if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, &filter, flags) } != CR_SUCCESS {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        match unsafe { CM_Get_Device_ID_ListW(&filter, &mut buf, flags) } {
+            CR_SUCCESS => {
+                return buf
+                    .split(|&c| c == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from_utf16_lossy)
+                    .collect();
+            }
+            CR_BUFFER_SMALL => continue,
+            _ => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
 fn string_list(dn: u32, key: &DEVPROPKEY) -> Vec<String> {
     let mut ty = DEVPROPTYPE::default();
     let mut size = 0u32;
