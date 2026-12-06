@@ -22,6 +22,28 @@ pub fn valid_hardware_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'\\' | b'&' | b'_'))
 }
 
+/// True for an Android phone in accessory mode (AOA): Google's vendor ID with product ID
+/// 2D00 to 2D05, or the accessory interface (`MI_00`) of one that is composite.
+/// Such a device has no driver on Windows until one is given.
+pub fn is_android_accessory(instance_id: &str) -> bool {
+    let upper = instance_id.to_ascii_uppercase();
+    let Some(rest) = upper.strip_prefix("USB\\VID_18D1&PID_2D0") else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let (Some(digit), Some(next)) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    if !('0'..='5').contains(&digit) {
+        return false;
+    }
+    match next {
+        '\\' => true,
+        '&' => chars.as_str().starts_with("MI_00\\"),
+        _ => false,
+    }
+}
+
 /// A short, stable key for one device instance (used in lock and file names).
 /// FNV-1a 64 over the lowercased instance ID.
 pub fn device_key(instance_id: &str) -> String {
@@ -101,6 +123,17 @@ mod tests {
         assert!(!valid_app_name("a b"));
         assert!(!valid_app_name("a\"b"));
         assert!(!valid_app_name(&"x".repeat(41)));
+    }
+
+    #[test]
+    fn android_accessories() {
+        assert!(is_android_accessory("USB\\VID_18D1&PID_2D00\\0123456789ABCDEF"));
+        assert!(is_android_accessory("usb\\vid_18d1&pid_2d05\\x"));
+        assert!(is_android_accessory("USB\\VID_18D1&PID_2D01&MI_00\\6&1234&0&0000"));
+        assert!(!is_android_accessory("USB\\VID_18D1&PID_2D01&MI_01\\6&1234&0&0001"));
+        assert!(!is_android_accessory("USB\\VID_18D1&PID_2D06\\x"));
+        assert!(!is_android_accessory("USB\\VID_18D1&PID_4EE1\\x"));
+        assert!(!is_android_accessory("USB\\VID_18D1&PID_2D00"));
     }
 
     #[test]
