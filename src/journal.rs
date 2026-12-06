@@ -60,6 +60,30 @@ impl Journal {
         let bytes = std::fs::read(path)?;
         serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
+
+    /// Checks that undoing this journal can only touch what a swap creates: a USB device instance,
+    /// a published `oemNN.inf`, and the work folder of this device under `base`.
+    pub fn is_sane(&self, base: &Path) -> bool {
+        let key = crate::inf::device_key(&self.instance_id);
+        self.version <= VERSION
+            && self.instance_id.to_ascii_uppercase().starts_with("USB\\")
+            && crate::inf::valid_app_name(&self.app)
+            && self.work_dir == work_dir(base, &key)
+            && self.oem_inf.as_deref().is_none_or(valid_oem_name)
+            && self
+                .cert_thumbprint
+                .as_deref()
+                .is_none_or(|t| t.len() == 40 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+}
+
+/// `oem<digits>.inf`, the only form of published driver package names.
+pub fn valid_oem_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_prefix("oem")
+        .and_then(|r| r.strip_suffix(".inf"))
+        .is_some_and(|d| !d.is_empty() && d.len() <= 6 && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `%ProgramData%\winusb-swap`.
@@ -128,6 +152,34 @@ mod tests {
             Some("oem7.inf")
         );
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn sanity() {
+        let base = PathBuf::from("C:\\ProgramData\\winusb-swap");
+        let id = "USB\\VID_18D1&PID_4EE1\\SERIAL";
+        let key = crate::inf::device_key(id);
+        let mut j = Journal::new(id, "MTO", "USB\\VID_18D1&PID_4EE1", work_dir(&base, &key));
+        j.oem_inf = Some("oem173.inf".into());
+        j.cert_thumbprint = Some("A".repeat(40));
+        assert!(j.is_sane(&base));
+
+        let mut bad = j.clone();
+        bad.work_dir = PathBuf::from("C:\\Windows");
+        assert!(!bad.is_sane(&base));
+        let mut bad = j.clone();
+        bad.oem_inf = Some("..\\wpdmtp.inf".into());
+        assert!(!bad.is_sane(&base));
+        let mut bad = j.clone();
+        bad.instance_id = "PCI\\VEN_8086".into();
+        assert!(!bad.is_sane(&base));
+        let mut bad = j;
+        bad.cert_thumbprint = Some("zz".into());
+        assert!(!bad.is_sane(&base));
+
+        assert!(valid_oem_name("OEM5.INF"));
+        assert!(!valid_oem_name("oem.inf"));
+        assert!(!valid_oem_name("oem5.inf.bak"));
     }
 
     #[test]
