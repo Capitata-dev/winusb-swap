@@ -127,10 +127,16 @@ mod tests {
 
     #[test]
     fn android_accessories() {
-        assert!(is_android_accessory("USB\\VID_18D1&PID_2D00\\0123456789ABCDEF"));
+        assert!(is_android_accessory(
+            "USB\\VID_18D1&PID_2D00\\0123456789ABCDEF"
+        ));
         assert!(is_android_accessory("usb\\vid_18d1&pid_2d05\\x"));
-        assert!(is_android_accessory("USB\\VID_18D1&PID_2D01&MI_00\\6&1234&0&0000"));
-        assert!(!is_android_accessory("USB\\VID_18D1&PID_2D01&MI_01\\6&1234&0&0001"));
+        assert!(is_android_accessory(
+            "USB\\VID_18D1&PID_2D01&MI_00\\6&1234&0&0000"
+        ));
+        assert!(!is_android_accessory(
+            "USB\\VID_18D1&PID_2D01&MI_01\\6&1234&0&0001"
+        ));
         assert!(!is_android_accessory("USB\\VID_18D1&PID_2D06\\x"));
         assert!(!is_android_accessory("USB\\VID_18D1&PID_4EE1\\x"));
         assert!(!is_android_accessory("USB\\VID_18D1&PID_2D00"));
