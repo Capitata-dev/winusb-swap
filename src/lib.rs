@@ -16,6 +16,12 @@
 
 pub mod inf;
 pub mod journal;
+pub mod protocol;
+
+#[cfg(windows)]
+pub mod client;
+#[cfg(windows)]
+pub mod service;
 
 #[cfg(windows)]
 mod win;
@@ -32,6 +38,8 @@ pub enum Error {
     NotPresent,
     /// The WinUSB device did not show up in time.
     Timeout,
+    /// The app's service refused or failed.
+    Service(String),
     Io(std::io::Error),
     #[cfg(windows)]
     Windows(windows::core::Error),
@@ -44,6 +52,7 @@ impl fmt::Display for Error {
             Error::Invalid(s) => write!(f, "invalid input: {s}"),
             Error::NotPresent => write!(f, "the device is not connected"),
             Error::Timeout => write!(f, "the WinUSB device did not appear in time"),
+            Error::Service(s) => write!(f, "service: {s}"),
             Error::Io(e) => write!(f, "{e}"),
             #[cfg(windows)]
             Error::Windows(e) => write!(f, "{e}"),
@@ -74,7 +83,7 @@ mod imp {
     use super::Error;
     use crate::inf;
     use crate::journal::{self, Journal};
-    use crate::win::{device, lock::DeviceLock, pki};
+    use crate::win::{device, lock::DeviceLock, pki, security};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -101,6 +110,7 @@ mod imp {
         let key = inf::device_key(instance_id);
         let lock = DeviceLock::acquire(&key, 0)?.ok_or(Error::Busy)?;
         let base = journal::base_dir();
+        security::secure_dir(&base)?;
         // Leftovers from a crash on this device come first.
         let jpath = journal::journal_path(&base, &key);
         if jpath.exists() {
@@ -227,10 +237,27 @@ mod imp {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        // Never act on a journal that points anywhere a swap does not write, or that someone other
+        // than SYSTEM or an administrator wrote.
+        let base = journal::base_dir();
+        if !security::owned_by_admins(path)
+            || !j.is_sane(&base)
+            || path
+                .file_stem()
+                .is_none_or(|s| s != inf::device_key(&j.instance_id).as_str())
+        {
+            let _ = std::fs::remove_file(path);
+            return Err(Error::Invalid(format!(
+                "ignored an unexpected journal: {}",
+                path.display()
+            )));
+        }
         if let Some(t) = &j.cert_thumbprint {
             pki::untrust(t)?;
         }
-        if let Some(oem) = &j.oem_inf {
+        if let Some(oem) = &j.oem_inf
+            && device::is_our_package(oem)
+        {
             // Already gone is fine.
             let _ = device::unstage(oem);
         }
@@ -250,6 +277,10 @@ mod imp {
     /// Devices another process is working on right now are skipped. Returns the instance IDs cleaned up.
     pub fn recover() -> Result<Vec<String>, Error> {
         let base = journal::base_dir();
+        if !base.exists() {
+            return Ok(Vec::new());
+        }
+        security::secure_dir(&base)?;
         let mut done = Vec::new();
         for (path, j) in journal::list(&base) {
             let Ok(j) = j else { continue };
@@ -260,8 +291,9 @@ mod imp {
             let Some(_lock) = DeviceLock::acquire(&key, 0)? else {
                 continue;
             };
-            undo(&path)?;
-            done.push(j.instance_id);
+            if undo(&path).is_ok() {
+                done.push(j.instance_id);
+            }
         }
         Ok(done)
     }
