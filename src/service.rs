@@ -275,7 +275,7 @@ pub fn install(app: &str, exe: &Path, allowed: &[PathBuf]) -> Result<(), Error> 
                 PCWSTR::null(),
                 &display,
             )?;
-            finish_install(app, &exe, &allowed, existing.0)?;
+            finish_install(app, &allowed, existing.0)?;
             return Ok(());
         }
         let svc = Sc(CreateServiceW(
@@ -293,7 +293,7 @@ pub fn install(app: &str, exe: &Path, allowed: &[PathBuf]) -> Result<(), Error> 
             PCWSTR::null(),
             PCWSTR::null(),
         )?);
-        finish_install(app, &exe, &allowed, svc.0)?;
+        finish_install(app, &allowed, svc.0)?;
     }
     Ok(())
 }
@@ -314,7 +314,7 @@ fn service_app_name(svc: SC_HANDLE) -> Option<String> {
     }
 }
 
-fn finish_install(app: &str, exe: &Path, allowed: &[PathBuf], svc: SC_HANDLE) -> Result<(), Error> {
+fn finish_install(app: &str, allowed: &[PathBuf], svc: SC_HANDLE) -> Result<(), Error> {
     unsafe {
         let mut desc: Vec<u16> = format!(
             "Puts WinUSB on one USB device for a moment when {app} asks, then restores its driver. Starts only when needed."
@@ -334,22 +334,32 @@ fn finish_install(app: &str, exe: &Path, allowed: &[PathBuf], svc: SC_HANDLE) ->
         SetServiceObjectSecurity(svc, DACL_SECURITY_INFORMATION, sd.raw())?;
     }
     set_allowed_clients(app, allowed)?;
-    register_event_source(app, exe);
+    register_event_source(app);
     security::secure_dir(&crate::journal::base_dir())?;
     Ok(())
 }
 
-/// Lets the service write to the Application event log under its own name.
-fn register_event_source(app: &str, exe: &Path) {
-    let key = format!(
-        "SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\{}",
+fn event_source_key(app: &str) -> String {
+    format!(
+        r"SYSTEM\CurrentControlSet\Services\EventLog\Application\{}",
         protocol::service_name(app)
-    );
+    )
+}
+
+/// The message file for the event log. The service reports each event as one
+/// string under event ID 1; this file, part of .NET Framework 4 that ships with
+/// Windows 10 and 11, maps every event ID to "%1", so Event Viewer shows the
+/// string as it is. (winusb-swap.exe has no message table of its own.)
+const EVENT_MESSAGE_FILE: &str =
+    r"%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\EventLogMessages.dll";
+
+/// Lets the service write to the Application event log under its own name.
+fn register_event_source(app: &str) {
     unsafe {
         let mut hk = HKEY::default();
         if RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
-            &HSTRING::from(key),
+            &HSTRING::from(event_source_key(app)),
             None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
@@ -362,11 +372,7 @@ fn register_event_source(app: &str, exe: &Path) {
         {
             return;
         }
-        let file: Vec<u16> = exe
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        let file: Vec<u16> = EVENT_MESSAGE_FILE.encode_utf16().chain(Some(0)).collect();
         let bytes: Vec<u8> = file.iter().flat_map(|w| w.to_le_bytes()).collect();
         let _ = RegSetValueExW(
             hk,
@@ -425,6 +431,11 @@ pub fn uninstall(app: &str) -> Result<(), Error> {
         })()
     };
     let _ = crate::recover();
+    if removed.is_ok() {
+        unsafe {
+            let _ = RegDeleteKeyW(HKEY_LOCAL_MACHINE, &HSTRING::from(event_source_key(app)));
+        }
+    }
     removed
 }
 
