@@ -190,7 +190,8 @@ unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL, rights: u32)
     }
     for i in 0..info.AceCount {
         let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-        if unsafe { windows::Win32::Security::GetAce(dacl, i, &mut ace) }.is_err() {
+        if unsafe { windows::Win32::Security::GetAce(dacl, i, &mut ace) }.is_err() || ace.is_null()
+        {
             return false;
         }
         let header = unsafe { &*(ace as *const windows::Win32::Security::ACE_HEADER) };
