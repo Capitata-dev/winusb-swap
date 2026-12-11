@@ -190,11 +190,15 @@ unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL, rights: u32)
     }
     for i in 0..info.AceCount {
         let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-        if unsafe { windows::Win32::Security::GetAce(dacl, i, &mut ace) }.is_err() || ace.is_null()
-        {
+        if unsafe { windows::Win32::Security::GetAce(dacl, i, &mut ace) }.is_err() {
             return false;
         }
-        let header = unsafe { &*(ace as *const windows::Win32::Security::ACE_HEADER) };
+        // as_ref turns a null pointer into None instead of dereferencing it.
+        let Some(header) =
+            (unsafe { (ace as *const windows::Win32::Security::ACE_HEADER).as_ref() })
+        else {
+            return false;
+        };
         // Only allow ACEs grant rights; deny ACEs only take them away.
         if header.AceType != 0 {
             continue; // ACCESS_ALLOWED_ACE_TYPE
@@ -203,7 +207,9 @@ unsafe fn dacl_writable_only_by_admins(owner: PSID, dacl: *mut ACL, rights: u32)
         if header.AceFlags & 0x08 != 0 {
             continue; // INHERIT_ONLY_ACE
         }
-        let allowed = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
+        let Some(allowed) = (unsafe { (ace as *const ACCESS_ALLOWED_ACE).as_ref() }) else {
+            return false;
+        };
         if allowed.Mask & rights == 0 {
             continue;
         }
