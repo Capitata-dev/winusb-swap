@@ -178,6 +178,8 @@ cargo run --example aoa_start -- "USB\VID_18D1&PID_4EE1\0123456789ABCDEF" MyApp 
 winusb-swap は [Apache License 2.0](LICENSE) の下で公開しています。
 winusb-swap は [Capitata](https://capitata.dev) が開発しています。
 
+Copyright 2026 Capitata
+
 <p align="center">
   <a href="https://capitata.dev">
     <picture>
