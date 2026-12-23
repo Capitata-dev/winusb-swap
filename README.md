@@ -232,6 +232,8 @@ Please report security problems privately, not in public issues:
 winusb-swap is available under the [Apache License 2.0](LICENSE).
 It is made by [Capitata](https://capitata.dev).
 
+Copyright 2026 Capitata
+
 <p align="center">
   <a href="https://capitata.dev">
     <picture>
